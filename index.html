@@ -33,12 +33,13 @@ th{background:var(--bg);position:sticky;top:0}
 ol{margin:6px 0 0 18px;padding:0;color:var(--muted);font-size:13px}
 [hidden]{display:none!important}
 .gate{max-width:520px;margin:40px auto;padding:0 16px}.code{font:600 18px monospace;padding:10px;border:1px solid var(--line);border-radius:8px;margin:6px 0;user-select:all}textarea{width:100%;font:12px monospace;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+.fld{display:flex;flex-direction:column;font-size:13px;color:var(--muted);gap:2px;flex:1;min-width:150px}.fld select,.fld input{font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text)}
 </style>
 </head>
 <body>
 <main id="app">
-<h1>Excel → Tableau / Power BI</h1><!-- PUBLIC single-file version -->
-<p class="sub">Public version. Upload a workbook, then convert it to an editable data source. Everything runs in your browser; your file is not uploaded anywhere.</p>
+<h1>Excel → Tableau / Power BI</h1><!-- PUBLIC single-file v3 -->
+<p class="sub">Public version v3. Upload a workbook, then convert it to an editable data source. Everything runs in your browser; your file is not uploaded anywhere.</p>
 
 <div class="card">
 <div class="drop" id="drop">Drop an Excel file here, or click to choose<br><span class="meta">.xlsx, .xls, .xlsm, .csv</span></div>
@@ -56,9 +57,15 @@ ol{margin:6px 0 0 18px;padding:0;color:var(--muted);font-size:13px}
 <div class="card" id="options" hidden>
 <strong>Choose the output</strong>
 <div class="choices">
-<div class="choice t"><h3>Tableau</h3><p>Packaged data source (.tds + your workbook). Uses the selected sheet; fully editable in Tableau Desktop.</p><button id="toT">Convert to Tableau</button></div>
+<div class="choice t"><h3>Tableau</h3><p>Packaged data source (.tds + your workbook). Uses the selected sheet. “Build dashboard” also adds KPI tiles and charts automatically.</p><button id="toT">Convert to Tableau</button><button id="toTD" class="ghost" style="margin-top:8px">Build KPI dashboard (.twbx, experimental)</button></div>
 <div class="choice p"><h3>Power BI</h3><p>Power Query (M) script per sheet with the data embedded. Paste into Power BI’s Advanced Editor; fully editable.</p><button id="toP">Convert to Power BI</button></div>
 </div>
+<div id="dset" class="choice" hidden style="margin-top:12px"><strong>Dashboard settings</strong>
+<p>Pick the columns that feed your scorecard. Defaults are guessed from the column names.</p>
+<div class="row"><label class="fld">Score column<select id="cS"></select></label><label class="fld">Audit date column<select id="cD"></select></label><label class="fld">Engagement column<select id="cE"></select></label></div>
+<div class="row" style="margin-top:8px"><label class="fld">Maximum score<input id="cM" type="number" value="2" step="any"></label><label class="fld">Low score is below<input id="cL" type="number" value="1" step="any"></label><label class="fld">Report date<input id="cR" type="date"></label></div>
+<p style="margin-top:8px">“Last week” means the 7 days up to the report date, and YTD runs from 1 January of that year to the report date.</p>
+<button id="mkTD">Create dashboard</button></div>
 <div class="msg" id="msg" role="status"></div>
 <ol id="how" hidden></ol>
 </div>
@@ -186,6 +193,89 @@ $("toT").onclick=async()=>{
       "Double-click it to open in Tableau Desktop, or in Tableau Desktop choose File → Open.",
       "On the Data Source tab you can edit joins, rename or hide fields, and change types. To publish, use Server → Publish Data Source."]);
   }catch(e){say("Conversion failed: "+e.message,false)}
+};
+
+/*TWB-START*/
+function twb(sn,g,file,c){
+  const tp=types(g),id="federated."+Math.random().toString(36).slice(2,12)+Date.now().toString(36);
+  const dtm={int:"integer",num:"real",date:"date",text:"string"};
+  const isM=i=>tp[i]==="int"||tp[i]==="num";
+  const nm=i=>esc(g.cols[i]);
+  const colx=i=>"<column datatype='"+dtm[tp[i]]+"' name='["+nm(i)+"]' role='"+(isM(i)?"measure":"dimension")+"' type='"+(isM(i)?"quantitative":tp[i]==="date"?"ordinal":"nominal")+"' />";
+  const S="["+g.cols[c.s]+"]",E=c.e==null?null:"["+g.cols[c.e]+"]";
+  const D=tp[c.d]==="date"?"["+g.cols[c.d]+"]":"DATE(["+g.cols[c.d]+"])";
+  const rep=c.rep,ytd0=rep.slice(0,4)+"-01-01";
+  const lw0=new Date(Date.parse(rep+"T00:00:00Z")-7*864e5).toISOString().slice(0,10);
+  const YTD=D+" >= #"+ytd0+"# AND "+D+" <= #"+rep+"#";
+  const LW=D+" > #"+lw0+"# AND "+D+" <= #"+rep+"#";
+  const cnt=q=>E?"COUNTD(IF "+q+" THEN "+E+" END)":"SUM(IF "+q+" THEN 1 ELSE 0 END)";
+  const LOW=" AND "+S+" < "+c.low;
+  const T=[
+    ["Audits Summary (YTD) - Average Score","real","AVG(IF "+YTD+" THEN "+S+" END)","#,##0.00"],
+    ["Audits Summary (YTD) - Average Score %","real","AVG(IF "+YTD+" THEN "+S+" END) / "+c.max,"p0%"],
+    ["Audits Summary (YTD) - Audits Completed","integer","SUM(IF "+YTD+" THEN 1 ELSE 0 END)",null],
+    ["Audit Metrics - Engagements audited (last week)","integer",cnt(LW),null],
+    ["Audit Metrics - Engagements audited (YTD)","integer",cnt(YTD),null],
+    ["Engagements need attention - low score (last week)","integer",cnt(LW+LOW),null],
+    ["Engagements need attention - low score (YTD)","integer",cnt(YTD+LOW),null]
+  ].map((t,i)=>({name:t[0],dt:t[1],f:t[2],fmt:t[3],cid:"Calculation_"+(1850000000000001+i)}));
+  const base=[...new Set([c.s,c.d].concat(c.e==null?[]:[c.e]))];
+  const calcx=t=>"<column caption='"+esc(t.name)+"' datatype='"+t.dt+"' name='["+t.cid+"]' role='measure' type='quantitative'><calculation class='tableau' formula='"+esc(t.f)+"' /></column>";
+  const sheet=t=>{const r="["+id+"].[usr:"+t.cid+":qk]";
+    return "<worksheet name='"+esc(t.name)+"'><table><view><datasources><datasource caption='"+esc(sn)+"' name='"+id+"' /></datasources><datasource-dependencies datasource='"+id+"'>"+base.map(colx).join("")+calcx(t)+"<column-instance column='["+t.cid+"]' derivation='User' name='[usr:"+t.cid+":qk]' pivot='key' type='quantitative' /></datasource-dependencies><aggregation value='true' /></view>"+
+    (t.fmt?"<style><style-rule element='cell'><format attr='text-format' field='"+r+"' value='"+t.fmt+"' /></style-rule></style>":"<style />")+
+    "<panes><pane selection-relaxation-option='selection-relaxation-allow'><view><breakdown value='auto' /></view><mark class='Text' /><encodings><text column='"+r+"' /></encodings></pane></panes><rows /><cols /></table></worksheet>"};
+  let z=5,k=0,zs="";
+  [3,2,2].forEach((n,r)=>{const w=Math.floor(100000/n);for(let j=0;j<n;j++,k++)zs+="<zone h='"+(r<2?33333:33334)+"' id='"+(z++)+"' name='"+esc(T[k].name)+"' w='"+w+"' x='"+(j*w)+"' y='"+(r*33333)+"' />"});
+  const last=colLetter(g.cols.length-1)+(g.data.length+1);
+  const rng="A1:"+last+":no:A1:"+last+":0";
+  const cols=g.cols.map((x,i)=>"<column datatype='"+dtm[tp[i]]+"' name='"+esc(x)+"' ordinal='"+i+"' />").join("");
+  const win=T.map(t=>"<window class='worksheet' name='"+esc(t.name)+"'><cards><edge name='left'><strip size='160'><card type='pages' /><card type='filters' /><card type='marks' /></strip></edge><edge name='top'><strip size='2147483647'><card type='columns' /></strip><strip size='2147483647'><card type='rows' /></strip><strip size='31'><card type='title' /></strip></edge></cards></window>").join("");
+  const vps=T.map(t=>"<viewpoint name='"+esc(t.name)+"' />").join("");
+  return "<?xml version='1.0' encoding='utf-8' ?>\n<workbook original-version='18.1' source-platform='win' version='18.1' xmlns:user='http://www.tableausoftware.com/xml/user'>"+
+  "<datasources><datasource caption='"+esc(sn)+"' inline='true' name='"+id+"' version='18.1'><connection class='federated'><named-connections><named-connection caption='"+esc(file)+"' name='excel-direct.1'><connection class='excel-direct' cleaning='no' compat='no' dataRefreshTime='' filename='Data/"+esc(file)+"' interpretationMode='0' password='' server='' validate='no' /></named-connection></named-connections><relation connection='excel-direct.1' name='"+esc(sn)+"' table='["+esc(sn)+"$]' type='table'><columns gridOrigin='"+rng+"' header='yes' outcome='6'>"+cols+"</columns></relation></connection>"+T.map(calcx).join("")+"</datasource></datasources>"+
+  "<worksheets>"+T.map(sheet).join("")+"</worksheets>"+
+  "<dashboards><dashboard name='Scorecard Audit'><style /><size maxheight='600' maxwidth='1000' minheight='600' minwidth='1000' sizing-mode='fixed' /><zones><zone h='100000' id='4' type-v2='layout-basic' w='100000' x='0' y='0'>"+zs+"</zone></zones></dashboard></dashboards>"+
+  "<windows source-height='30'>"+win+"<window class='dashboard' maximized='true' name='Scorecard Audit'><viewpoints>"+vps+"</viewpoints><active id='-1' /></window></windows></workbook>";
+}
+/*TWB-END*/
+function fillSet(){
+  const g=grid($("sheet").value),tp=types(g),all=g.cols.map((_,i)=>i);
+  const num=all.filter(i=>tp[i]==="int"||tp[i]==="num"),dts=all.filter(i=>tp[i]==="date");
+  const opt=(id,list,none)=>{$(id).innerHTML=(none?"<option value=''>(count rows instead)</option>":"")+list.map(i=>"<option value='"+i+"'>"+esc(g.cols[i])+"</option>").join("")};
+  const sl=num.length?num:all,dl=dts.length?dts:all;
+  opt("cS",sl);opt("cD",dl);opt("cE",all,true);
+  const pick=(re,l)=>{const f=l.find(i=>re.test(g.cols[i]));return f==null?l[0]:f};
+  $("cS").value=pick(/score|rating/i,sl);$("cD").value=pick(/audit.*date|date/i,dl);
+  const eg=all.find(i=>/engag|project/i.test(g.cols[i]));$("cE").value=eg==null?"":eg;
+  setR();
+}
+function setR(){
+  const g=grid($("sheet").value),i=+$("cD").value;let mx="";
+  g.data.forEach(r=>{const v=r[i];let d="";
+    if(typeof v==="string"&&/^\d{4}-\d{2}-\d{2}/.test(v))d=v.slice(0,10);
+    else if(typeof v==="string"&&!isNaN(Date.parse(v)))d=new Date(Date.parse(v)).toISOString().slice(0,10);
+    if(d>mx)mx=d});
+  $("cR").value=mx||new Date().toISOString().slice(0,10);
+}
+$("toTD").onclick=()=>{fillSet();$("dset").hidden=false;$("dset").scrollIntoView({behavior:"smooth"})};
+$("cD").onchange=setR;
+$("sheet").addEventListener("change",()=>{$("dset").hidden=true});
+$("mkTD").onclick=async()=>{
+  try{
+    const sn=$("sheet").value,g=grid(sn),b=base();
+    const c={s:+$("cS").value,d:+$("cD").value,e:$("cE").value===""?null:+$("cE").value,max:+$("cM").value||2,low:+$("cL").value,rep:$("cR").value};
+    if(!c.rep)throw new Error("Please pick a report date");
+    const isX=/\.(xlsx|xlsm)$/i.test(name),xl=b+(isX?name.match(/\.\w+$/)[0]:".xlsx");
+    const z=new JSZip();
+    z.file(b+".twb",twb(sn,g,xl,c));
+    z.file("Data/"+xl,isX?buf:XLSX.write(wb,{type:"array",bookType:"xlsx"}));
+    const blob=await z.generateAsync({type:"blob",compression:"DEFLATE"});
+    if(await save(b+"_Dashboard.zip",blob))say("Scorecard dashboard created (experimental).",true,[
+      "Rename <b>"+esc(b)+"_Dashboard.zip</b> to <b>"+esc(b)+".twbx</b>.",
+      "In Tableau Desktop choose File → Open and pick the .twbx. The dashboard is on the “Scorecard Audit” tab.",
+      "Compare the numbers with your Excel scorecard. Each KPI is a calculated field you can edit (right-click it, Edit)."]);
+  }catch(e){say("Dashboard failed: "+e.message,false)}
 };
 
 /* ---------- Power BI ---------- */
