@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Excel to Tableau / Power BI Converter</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--text:#1d2330;--muted:#667085;--line:#e1e5ec;--accent:#2f6fed;--accent-t:#fff;--ok:#157f4b;--tab:#e8710a;--pbi:#c99a00;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14171d;--card:#1d222b;--text:#e8ebf1;--muted:#98a2b3;--line:#2d3440;--accent:#6d9bff;--accent-t:#0d1220;--ok:#4cc38a;--pbi:#f2c94c;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#14171d;--card:#1d222b;--text:#e8ebf1;--muted:#98a2b3;--line:#2d3440;--accent:#6d9bff;--accent-t:#0d1220;--ok:#4cc38a;--pbi:#f2c94c;color-scheme:dark}
+*{box-sizing:border-box}html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:860px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:22px;margin:0 0 4px}p.sub{color:var(--muted);margin:0 0 18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
+.drop{border:2px dashed var(--line);border-radius:12px;padding:28px 12px;text-align:center;cursor:pointer;color:var(--muted)}
+.drop.over{border-color:var(--accent);color:var(--text)}
+button{font:inherit;border:0;border-radius:8px;padding:10px 16px;cursor:pointer;background:var(--accent);color:var(--accent-t);font-weight:600}
+button.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
+button:disabled{opacity:.5;cursor:not-allowed}
+select{font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.wrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px;margin-top:10px}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{padding:6px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+th{background:var(--bg);position:sticky;top:0}
+.meta{color:var(--muted);font-size:13px}
+.choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:12px}
+.choice{border:1px solid var(--line);border-radius:10px;padding:14px}
+.choice h3{margin:0 0 4px;font-size:16px}.choice p{margin:0 0 10px;color:var(--muted);font-size:13px}
+.t{border-left:4px solid var(--tab)}.p{border-left:4px solid var(--pbi)}
+.msg{margin-top:10px;font-size:14px}.ok{color:var(--ok)}.err{color:#d92d20}
+ol{margin:6px 0 0 18px;padding:0;color:var(--muted);font-size:13px}
+[hidden]{display:none!important}
+.gate{max-width:520px;margin:40px auto;padding:0 16px}.code{font:600 18px monospace;padding:10px;border:1px solid var(--line);border-radius:8px;margin:6px 0;user-select:all}textarea{width:100%;font:12px monospace;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text)}
+</style>
+</head>
+<body>
+<main id="app">
+<h1>Excel → Tableau / Power BI</h1>
+<p class="sub">Upload a workbook, then convert it to an editable data source. Everything runs in your browser; your file is not uploaded anywhere.</p>
+
+<div class="card">
+<div class="drop" id="drop">Drop an Excel file here, or click to choose<br><span class="meta">.xlsx, .xls, .xlsm, .csv</span></div>
+<input type="file" id="file" accept=".xlsx,.xls,.xlsm,.csv" hidden>
+</div>
+
+<div class="card" id="preview" hidden>
+<div class="row"><strong id="fname"></strong><span class="meta" id="finfo"></span></div>
+<div class="row" style="margin-top:10px"><label for="sheet" class="meta">Sheet</label><select id="sheet"></select>
+<button id="convert" style="margin-left:auto">Convert…</button></div>
+<div class="wrap"><table id="tbl"></table></div>
+<div class="meta" style="margin-top:6px">Showing first 8 rows.</div>
+</div>
+
+<div class="card" id="options" hidden>
+<strong>Choose the output</strong>
+<div class="choices">
+<div class="choice t"><h3>Tableau</h3><p>Packaged data source (.tds + your workbook). Uses the selected sheet; fully editable in Tableau Desktop.</p><button id="toT">Convert to Tableau</button></div>
+<div class="choice p"><h3>Power BI</h3><p>Power Query (M) script per sheet with the data embedded. Paste into Power BI’s Advanced Editor; fully editable.</p><button id="toP">Convert to Power BI</button></div>
+</div>
+<div class="msg" id="msg" role="status"></div>
+<ol id="how" hidden></ol>
+</div>
+</main>
+<script src="vendor/xlsx.full.min.js"></script>
+<script src="vendor/jszip.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let wb=null,buf=null,name="data.xlsx",downloads=null;
+try{claude.use("downloads").then(d=>{downloads=d}).catch(()=>{})}catch(e){}
+
+const esc=s=>String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&apos;");
+const safe=s=>s.replace(/[^\w\-. ]+/g,"_").trim()||"data";
+const base=()=>safe(name.replace(/\.[^.]+$/,""));
+
+function grid(sn){
+  const ws=wb.Sheets[sn];
+  const rows=XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:null,blankrows:false});
+  if(!rows.length)return{cols:[],data:[]};
+  const seen={};
+  const cols=rows[0].map((h,i)=>{let n=(h==null||h==="")?"Column"+(i+1):String(h).trim();
+    if(seen[n]){seen[n]++;n+="_"+seen[n]}else seen[n]=1;return n});
+  const data=rows.slice(1).map(r=>cols.map((_,i)=>{const v=r[i];return v instanceof Date?v.toISOString().slice(0,10):(v===undefined?null:v)}));
+  return{cols,data};
+}
+function types(g){
+  return g.cols.map((_,i)=>{
+    const vals=g.data.map(r=>r[i]).filter(v=>v!==null&&v!=="");
+    if(!vals.length)return"text";
+    if(vals.every(v=>typeof v==="number"))return vals.every(Number.isInteger)?"int":"num";
+    if(vals.every(v=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(v)))return"date";
+    return"text";
+  });
+}
+function colLetter(n){let s="";n++;while(n>0){const m=(n-1)%26;s=String.fromCharCode(65+m)+s;n=Math.floor((n-1)/26)}return s}
+
+function show(sn){
+  const g=grid(sn),t=$("tbl");
+  t.innerHTML="<thead><tr>"+g.cols.map(c=>"<th>"+esc(c)+"</th>").join("")+"</tr></thead><tbody>"+
+    g.data.slice(0,8).map(r=>"<tr>"+r.map(v=>"<td>"+esc(v==null?"":v)+"</td>").join("")+"</tr>").join("")+"</tbody>";
+  $("finfo").textContent=g.data.length+" rows × "+g.cols.length+" columns";
+}
+async function load(f){
+  try{
+    name=f.name;buf=await f.arrayBuffer();
+    wb=XLSX.read(buf,{type:"array",cellDates:true});
+    $("fname").textContent=f.name;
+    $("sheet").innerHTML=wb.SheetNames.map(s=>"<option>"+esc(s)+"</option>").join("");
+    show(wb.SheetNames[0]);
+    $("preview").hidden=false;$("options").hidden=true;
+  }catch(e){alert("Could not read this file: "+e.message)}
+}
+$("drop").onclick=()=>$("file").click();
+$("file").onchange=e=>e.target.files[0]&&load(e.target.files[0]);
+["dragover","dragenter"].forEach(ev=>$("drop").addEventListener(ev,e=>{e.preventDefault();$("drop").classList.add("over")}));
+["dragleave","drop"].forEach(ev=>$("drop").addEventListener(ev,e=>{e.preventDefault();$("drop").classList.remove("over")}));
+$("drop").addEventListener("drop",e=>e.dataTransfer.files[0]&&load(e.dataTransfer.files[0]));
+$("sheet").onchange=e=>show(e.target.value);
+$("convert").onclick=()=>{$("options").hidden=false;$("options").scrollIntoView({behavior:"smooth"})};
+
+function say(t,ok,steps){const m=$("msg");m.textContent=t;m.className="msg "+(ok?"ok":"err");
+  const h=$("how");if(steps){h.innerHTML=steps.map(s=>"<li>"+s+"</li>").join("");h.hidden=false}else h.hidden=true}
+async function save(filename,blob){
+  if(downloads){try{await downloads.save({filename,data:blob});return true}catch(e){say("Could not save: "+(e&&e.message||e),false);return false}}
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=filename;document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),4000);return true;
+}
+
+/* ---------- Tableau ---------- */
+function tds(sn,g,file){
+  const tp=types(g),dt={int:"integer",num:"real",date:"date",text:"string"};
+  const last=colLetter(g.cols.length-1)+(g.data.length+1);
+  const rng="A1:"+last+":no:A1:"+last+":0";
+  const cols=g.cols.map((c,i)=>"<column datatype='"+dt[tp[i]]+"' name='"+esc(c)+"' ordinal='"+i+"' />").join("");
+  return "<?xml version='1.0' encoding='utf-8' ?>\n<datasource formatted-name='federated."+Date.now().toString(36)+"' inline='true' source-platform='win' version='18.1' xmlns:user='http://www.tableausoftware.com/xml/user'>\n"+
+  " <connection class='federated'>\n  <named-connections>\n   <named-connection caption='"+esc(file)+"' name='excel-direct.1'>\n"+
+  "    <connection class='excel-direct' cleaning='no' compat='no' dataRefreshTime='' filename='Data/"+esc(file)+"' interpretationMode='0' password='' server='' validate='no' />\n   </named-connection>\n  </named-connections>\n"+
+  "  <relation connection='excel-direct.1' name='"+esc(sn)+"' table='["+esc(sn)+"$]' type='table'>\n   <columns gridOrigin='"+rng+"' header='yes' outcome='6'>"+cols+"</columns>\n  </relation>\n </connection>\n</datasource>\n";
+}
+$("toT").onclick=async()=>{
+  try{
+    const sn=$("sheet").value,g=grid(sn),b=base();
+    const xl=b+(/\.(xlsx|xlsm)$/i.test(name)?name.match(/\.\w+$/)[0]:".xlsx");
+    const z=new JSZip();
+    z.file(b+".tds",tds(sn,g,xl));
+    if(/\.(xlsx|xlsm)$/i.test(name))z.file("Data/"+xl,buf);
+    else z.file("Data/"+xl,XLSX.write(wb,{type:"array",bookType:"xlsx"}));
+    const blob=await z.generateAsync({type:"blob",compression:"DEFLATE"});
+    if(await save(b+"_Tableau.zip",blob))say("Tableau package created from sheet “"+sn+"”.",true,[
+      "Rename <b>"+esc(b)+"_Tableau.zip</b> to <b>"+esc(b)+".tdsx</b> (a .tdsx is just this zip).",
+      "Double-click it to open in Tableau Desktop, or in Tableau Desktop choose File → Open.",
+      "On the Data Source tab you can edit joins, rename or hide fields, and change types. To publish, use Server → Publish Data Source."]);
+  }catch(e){say("Conversion failed: "+e.message,false)}
+};
+
+/* ---------- Power BI ---------- */
+async function deflateB64(text){
+  const cs=new Blob([text]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+  const bytes=new Uint8Array(await new Response(cs).arrayBuffer());
+  let s="";for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode.apply(null,bytes.subarray(i,i+8192));
+  return btoa(s);
+}
+async function mScript(sn,g){
+  const tp=types(g);
+  const b64=await deflateB64(JSON.stringify(g.data));
+  const tm={int:"Int64.Type",num:"type number",date:"type date",text:"type text"};
+  const hdr=g.cols.map(c=>"\""+c.replace(/"/g,"\"\"")+"\"").join(", ");
+  const conv=g.cols.map((c,i)=>"{\""+c.replace(/"/g,"\"\"")+"\", "+tm[tp[i]]+"}").join(", ");
+  return "// Query: "+sn+"\n// In Power BI Desktop: Home → Transform data → New Source → Blank Query → Advanced Editor, then paste this.\nlet\n    Source = Json.Document(Binary.Decompress(Binary.FromText(\""+b64+"\", BinaryEncoding.Base64), Compression.Deflate)),\n    Table = Table.FromRows(Source, {"+hdr+"}),\n    Typed = Table.TransformColumnTypes(Table, {"+conv+"}, \"en-US\")\nin\n    Typed\n";
+}
+$("toP").onclick=async()=>{
+  try{
+    const z=new JSZip(),b=base();
+    for(const sn of wb.SheetNames){const g=grid(sn);if(g.cols.length)z.file(safe(sn)+".pq",await mScript(sn,g))}
+    z.file("README.txt","Power BI import\n1. Open Power BI Desktop > Home > Transform data.\n2. New Source > Blank Query > Advanced Editor.\n3. Paste the contents of a .pq file (one per sheet), click Done, rename the query.\n4. Close & Apply. The data is embedded and can be edited with Transform data.\nTip: to refresh from the Excel file instead, use Get Data > Excel workbook.\n");
+    const blob=await z.generateAsync({type:"blob",compression:"DEFLATE"});
+    if(await save(b+"_PowerBI.zip",blob))say("Power BI package created with one query per sheet.",true,[
+      "Unzip the file and open Power BI Desktop → Home → Transform data.",
+      "New Source → Blank Query → Advanced Editor, then paste a .pq file’s contents.",
+      "Close &amp; Apply. The query stays editable under Transform data."]);
+  }catch(e){say("Conversion failed: "+e.message,false)}
+};
+</script>
+</body>
+</html>
