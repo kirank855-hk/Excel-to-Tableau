@@ -38,8 +38,8 @@ ol{margin:6px 0 0 18px;padding:0;color:var(--muted);font-size:13px}
 </head>
 <body>
 <main id="app">
-<h1>Excel → Tableau / Power BI</h1><!-- PUBLIC single-file v3 -->
-<p class="sub">Public version v3. Upload a workbook, then convert it to an editable data source. Everything runs in your browser; your file is not uploaded anywhere.</p>
+<h1>Excel → Tableau / Power BI</h1><!-- PUBLIC single-file v4 -->
+<p class="sub">Upload a workbook, then convert it to an editable data source. Everything runs in your browser; your file is not uploaded anywhere.</p>
 
 <div class="card">
 <div class="drop" id="drop">Drop an Excel file here, or click to choose<br><span class="meta">.xlsx, .xls, .xlsm, .csv</span></div>
@@ -65,7 +65,7 @@ ol{margin:6px 0 0 18px;padding:0;color:var(--muted);font-size:13px}
 <div class="row"><label class="fld">Score column<select id="cS"></select></label><label class="fld">Audit date column<select id="cD"></select></label><label class="fld">Engagement column<select id="cE"></select></label></div>
 <div class="row" style="margin-top:8px"><label class="fld">Maximum score<input id="cM" type="number" value="2" step="any"></label><label class="fld">Low score is below<input id="cL" type="number" value="1" step="any"></label><label class="fld">Report date<input id="cR" type="date"></label></div>
 <p style="margin-top:8px">“Last week” means the 7 days up to the report date, and YTD runs from 1 January of that year to the report date.</p>
-<button id="mkTD">Create dashboard</button></div>
+<button id="mkTD">Create dashboard</button> <button id="mkTDS" class="ghost">Safer: data source with KPI fields (.tdsx)</button></div>
 <div class="msg" id="msg" role="status"></div>
 <ol id="how" hidden></ol>
 </div>
@@ -195,13 +195,7 @@ $("toT").onclick=async()=>{
   }catch(e){say("Conversion failed: "+e.message,false)}
 };
 
-/*TWB-START*/
-function twb(sn,g,file,c){
-  const tp=types(g),id="federated."+Math.random().toString(36).slice(2,12)+Date.now().toString(36);
-  const dtm={int:"integer",num:"real",date:"date",text:"string"};
-  const isM=i=>tp[i]==="int"||tp[i]==="num";
-  const nm=i=>esc(g.cols[i]);
-  const colx=i=>"<column datatype='"+dtm[tp[i]]+"' name='["+nm(i)+"]' role='"+(isM(i)?"measure":"dimension")+"' type='"+(isM(i)?"quantitative":tp[i]==="date"?"ordinal":"nominal")+"' />";
+function kpiDefs(g,tp,c){
   const S="["+g.cols[c.s]+"]",E=c.e==null?null:"["+g.cols[c.e]+"]";
   const D=tp[c.d]==="date"?"["+g.cols[c.d]+"]":"DATE(["+g.cols[c.d]+"])";
   const rep=c.rep,ytd0=rep.slice(0,4)+"-01-01";
@@ -219,6 +213,23 @@ function twb(sn,g,file,c){
     ["Engagements need attention - low score (last week)","integer",cnt(LW+LOW),null],
     ["Engagements need attention - low score (YTD)","integer",cnt(YTD+LOW),null]
   ].map((t,i)=>({name:t[0],dt:t[1],f:t[2],fmt:t[3],cid:"Calculation_"+(1850000000000001+i)}));
+  return T;
+}
+function tdsK(sn,g,file,c){
+  const x=tds(sn,g,file),T=kpiDefs(g,types(g),c);
+  const calcs=T.map(t=>"<column caption='"+esc(t.name)+"' datatype='"+t.dt+"' name='["+t.cid+"]' role='measure' type='quantitative'><calculation class='tableau' formula='"+esc(t.f)+"' /></column>").join("\n");
+  const y=x.replace("</connection>\n</datasource>","</connection>\n"+calcs+"\n</datasource>");
+  if(y===x)throw new Error("Could not add KPI fields");
+  return y;
+}
+/*TWB-START*/
+function twb(sn,g,file,c){
+  const tp=types(g),id="federated."+Math.random().toString(36).slice(2,12)+Date.now().toString(36);
+  const dtm={int:"integer",num:"real",date:"date",text:"string"};
+  const isM=i=>tp[i]==="int"||tp[i]==="num";
+  const nm=i=>esc(g.cols[i]);
+  const colx=i=>"<column datatype='"+dtm[tp[i]]+"' name='["+nm(i)+"]' role='"+(isM(i)?"measure":"dimension")+"' type='"+(isM(i)?"quantitative":tp[i]==="date"?"ordinal":"nominal")+"' />";
+  const T=kpiDefs(g,tp,c);
   const base=[...new Set([c.s,c.d].concat(c.e==null?[]:[c.e]))];
   const calcx=t=>"<column caption='"+esc(t.name)+"' datatype='"+t.dt+"' name='["+t.cid+"]' role='measure' type='quantitative'><calculation class='tableau' formula='"+esc(t.f)+"' /></column>";
   const sheet=t=>{const r="["+id+"].[usr:"+t.cid+":qk]";
@@ -259,6 +270,22 @@ function setR(){
   $("cR").value=mx||new Date().toISOString().slice(0,10);
 }
 $("toTD").onclick=()=>{fillSet();$("dset").hidden=false;$("dset").scrollIntoView({behavior:"smooth"})};
+$("mkTDS").onclick=async()=>{
+  try{
+    const sn=$("sheet").value,g=grid(sn),b=base();
+    const c={s:+$("cS").value,d:+$("cD").value,e:$("cE").value===""?null:+$("cE").value,max:+$("cM").value||2,low:+$("cL").value,rep:$("cR").value};
+    if(!c.rep)throw new Error("Please pick a report date");
+    const isX=/\.(xlsx|xlsm)$/i.test(name),xl=b+(isX?name.match(/\.\w+$/)[0]:".xlsx");
+    const z=new JSZip();
+    z.file(b+".tds",tdsK(sn,g,xl,c));
+    z.file("Data/"+xl,isX?buf:XLSX.write(wb,{type:"array",bookType:"xlsx"}));
+    const blob=await z.generateAsync({type:"blob",compression:"DEFLATE"});
+    if(await save(b+"_KPI_DataSource.zip",blob))say("Data source with 7 KPI fields created.",true,[
+      "Rename <b>"+esc(b)+"_KPI_DataSource.zip</b> to <b>"+esc(b)+".tdsx</b> and open it in Tableau Desktop (File → Open).",
+      "On the left, under Measures, you will see the 7 KPI fields (Audits Summary, Audit Metrics, Engagements need attention).",
+      "For each: New Sheet, drag the field to Text on the Marks card. Then New Dashboard and drag the sheets in."]);
+  }catch(e){say("Failed: "+e.message,false)}
+};
 $("cD").onchange=setR;
 $("sheet").addEventListener("change",()=>{$("dset").hidden=true});
 $("mkTD").onclick=async()=>{
